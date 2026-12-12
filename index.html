@@ -139,7 +139,7 @@ function onTurn(m){
 async function connect(){
   status("Connessione…");
   try{
-    const r=await fetch("https://token.assemblyai.com/v1/token",{method:"POST",headers:{"Authorization":S.aa,"Content-Type":"application/json"},body:JSON.stringify({product:"streaming",expires_in_seconds:600})});
+    const r=await fetch("https://token.assemblyai.com/v1/token?product=streaming&expires_in_seconds=600",{headers:{"Authorization":S.aa}});
     const j=await r.json();if(!j.token)throw new Error(JSON.stringify(j).slice(0,120));
     const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le"});
     ws=new WebSocket("wss://streaming.assemblyai.com/v3/ws?"+q);
