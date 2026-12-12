@@ -19,8 +19,9 @@ header button{flex:none;padding:8px 12px}
 #log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
 .m{border-left:4px solid var(--c);padding:6px 10px;background:#161a23;border-radius:0 10px 10px 0}
 .m small{color:var(--c);font-weight:600}
-.m .o{color:#9aa3b5;font-size:14px}
-.m .t{font-size:20px;margin-top:2px}
+.m .o{color:#9aa3b5;font-size:14px;min-height:1.4em}
+.m .t{font-size:20px;margin-top:2px;min-height:1.4em}
+#down{position:fixed;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));width:44px;height:44px;border-radius:22px;background:#2563eb;border:0;font-size:20px;display:none;z-index:5}
 .m.live{opacity:.7}
 footer{padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;border-top:1px solid #222733}
 #mic{flex:1;font-size:18px;padding:14px;background:#2563eb;border:0;border-radius:14px;font-weight:600}
@@ -42,6 +43,7 @@ footer{padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;g
   <button id="gear" title="Impostazioni">⚙︎</button>
 </header>
 <div id="log"></div>
+<button id="down">↓</button>
 <div id="st"></div>
 <footer>
   <button id="mic">Attiva microfono</button>
@@ -73,7 +75,7 @@ const LANGS=[["multi","Auto (più lingue)","?"],["it","Italiano","Italian"],["en
 const COL=["#60a5fa","#f59e0b","#34d399","#f472b6","#a78bfa","#fb7185","#22d3ee","#a3e635"];
 const $=id=>document.getElementById(id);
 let S=JSON.parse(localStorage.getItem("tl2")||"{}");
-S.from=S.from||"multi";S.to=S.to||"it";if(S.mv!=2){S.mv=2;S.model="qwen/qwen4-35b-a3b"}S.names=S.names||{};
+S.from=S.from||"multi";S.to=S.to||"it";if(S.mv!=2){S.mv=2;S.model="qwen/qwen4-35b-a3b"}
 const persist=()=>localStorage.setItem("tl2",JSON.stringify(S));
 $("from").innerHTML=LANGS.map(l=>`<option value="${l[0]}">${l[1]}</option>`).join("");
 $("to").innerHTML=LANGS.slice(1).map(l=>`<option value="${l[0]}">${l[1]}</option>`).join("");
@@ -86,20 +88,26 @@ $("close").onclick=()=>$("set").classList.remove("open");
 $("save").onclick=()=>{S.aa=$("kaa").value.trim();S.or=$("kor").value.trim();S.model=$("model").value.trim()||"qwen/qwen4-35b-a3b";S.gloss=$("gloss").value;persist();$("set").classList.remove("open")};
 const langName=c=>LANGS.find(l=>l[0]==c)[2];
 const status=t=>$("st").textContent=t;
-function scroll(){$("log").scrollTop=$("log").scrollHeight}
-const spName=i=>S.names[i]||"Speaker "+(i+1);
+let stick=true;
+const nearBottom=()=>{const l=$("log");return l.scrollHeight-l.scrollTop-l.clientHeight<80};
+$("log").addEventListener("scroll",()=>{stick=nearBottom();$("down").style.display=stick?"none":"block"});
+$("down").onclick=()=>{stick=true;$("log").scrollTop=$("log").scrollHeight;$("down").style.display="none"};
+function scroll(){if(stick)$("log").scrollTop=$("log").scrollHeight}
+let names={},manual={};
+const spName=i=>names[i]||"Speaker "+(i+1);
+function setName(i,n,man){names[i]=n;if(man)manual[i]=true;document.querySelectorAll(`.m[data-sp="${i}"] small`).forEach(x=>x.textContent=n)}
 function mk(sp,live){
   const d=document.createElement("div");d.className="m"+(live?" live":"");d.style.setProperty("--c",COL[sp%COL.length]);d.dataset.sp=sp;
   d.innerHTML=`<small></small><div class="o"></div><div class="t"></div>`;
   const s=d.querySelector("small");s.textContent=spName(sp);
-  s.onclick=()=>{const n=prompt("Nome dello speaker",spName(sp));if(n){S.names[sp]=n;persist();document.querySelectorAll(`.m[data-sp="${sp}"] small`).forEach(x=>x.textContent=n)}};
+  s.onclick=()=>{const k=+d.dataset.sp;const n=prompt("Nome dello speaker",spName(k));if(n)setName(k,n,true)};
   $("log").append(d);return d;
 }
 let hist=[];
 async function translate(text,d,partial){
   const t=d.querySelector(".t");
   if(!S.or){t.textContent="(manca la chiave OpenRouter: ⚙︎)";return}
-  if(!partial)t.textContent=t.textContent||"…";
+  const hadText=!!t.textContent,stream_=!partial&&!hadText;if(stream_)t.textContent="…";
   const tgt=langName(S.to);
   const ctx=hist.slice(-4).map(h=>`${h.n}: ${h.o}`).join("\n");
   const sys=`You are a live interpreter. Translate the user's utterance into ${tgt}. Be faithful and precise: keep meaning, tone, numbers, names and register. The speech comes from automatic transcription and may have small errors: fix obvious ones using context. The utterance may be unfinished: translate what is there. If it is already in ${tgt}, return it unchanged. Output ONLY the translation, no notes.`+(S.gloss?`\nContext and glossary:\n${S.gloss}`:"")+(ctx?`\nPrevious lines (context only, do not translate):\n${ctx}`:"");
@@ -113,9 +121,10 @@ async function translate(text,d,partial){
       let i;while((i=buf.indexOf("\n"))>=0){
         const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
         if(!line.startsWith("data:")||line.includes("[DONE]"))continue;
-        try{const c=JSON.parse(line.slice(5)).choices[0].delta.content;if(c){out+=c;t.textContent=out;scroll()}}catch(e){}
+        try{const c=JSON.parse(line.slice(5)).choices[0].delta.content;if(c){out+=c;if(stream_){t.textContent=out;scroll()}}}catch(e){}
       }
     }
+    if(!stream_&&out)t.textContent=out;
     if(!partial)hist.push({n:d.querySelector("small")?d.querySelector("small").textContent:"",o:text});
   }catch(e){if(!partial)t.textContent="(errore traduzione: "+e.message+")"}
   scroll();
@@ -127,13 +136,28 @@ process(i){const x=i[0][0];if(!x)return true;for(let k=0;k<x.length;k++){this.ac
 if(this.b.length>=1600){const o=new Int16Array(this.b.length);for(let k=0;k<o.length;k++)o[k]=this.b[k]*32767;this.port.postMessage(o.buffer,[o.buffer]);this.b=[]}return true}}
 registerProcessor("p",P)`;
 function spIdx(l){if(!l||l=="PENDING")return lastSp;if(!(l in spmap))spmap[l]=Object.keys(spmap).length;return spmap[l]}
-function commit(sp,text){
-  const d=mk(sp,false);d.querySelector(".o").textContent=text;lastSp=sp;translate(text,d);
+let nlines=0,namingBusy=false,tlog=[];
+function commit(sp,text,el){
+  const d=el||mk(sp,false);d.classList.remove("live");
+  d.dataset.sp=sp;d.style.setProperty("--c",COL[sp%COL.length]);d.querySelector("small").textContent=spName(sp);
+  d.querySelector(".o").textContent=text;lastSp=sp;tlog.push((sp+1)+": "+text);
+  translate(text,d);
+  if(++nlines%2==0)guessNames();
+}
+async function guessNames(){
+  if(namingBusy||!S.or)return;namingBusy=true;
+  const cur=Object.keys(names).map(k=>`Speaker ${+k+1} = ${names[k]}`).join(", ")||"none";
+  try{
+    const r=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{"Authorization":"Bearer "+S.or,"Content-Type":"application/json"},body:JSON.stringify({model:S.model,temperature:0,max_tokens:150,reasoning:{enabled:false},messages:[{role:"system",content:'You read a diarized conversation transcript (lines "N: text", N is the speaker number). Infer the real first name of a speaker ONLY when the text makes it clear: someone is addressed by name by another speaker (the addressed person is the one who replies next, not the one speaking), or a speaker introduces themselves. Never guess. Keep names as spoken (Latin letters; pinyin for Chinese names). Answer ONLY with a JSON object mapping speaker number to name, like {"2":"Marco"}, or {} if nothing is certain. Known so far: '+cur},{role:"user",content:tlog.slice(-24).join("\n")}]})});
+    const j=await r.json();const m=(j.choices[0].message.content||"").match(/\{[\s\S]*\}/);
+    if(m){const o=JSON.parse(m[0]);for(const k in o){const i=+k-1,n=String(o[k]||"").trim();if(i>=0&&n&&!manual[i]&&names[i]!=n&&n.length<30)setName(i,n,false)}}
+  }catch(e){}
+  namingBusy=false;
 }
 function onTurn(m){
   if(!m.transcript)return;
   if(!m.end_of_turn){
-    if(!interimEl){interimEl=document.createElement("div");interimEl.className="m live";interimEl.style.setProperty("--c","#6b7280");interimEl.innerHTML='<div class="o"></div><div class="t"></div>';$("log").append(interimEl)}
+    if(!interimEl)interimEl=mk(lastSp,true);
     interimEl.querySelector(".o").textContent=m.transcript;scroll();
     clearTimeout(ptimer);const txt=m.transcript,el=interimEl;
     ptimer=setTimeout(()=>{if(el===interimEl&&txt!==lastPart&&!pbusy){lastPart=txt;pbusy=true;translate(txt,el,true).finally(()=>pbusy=false)}},350);
@@ -141,12 +165,13 @@ function onTurn(m){
   }
   if(done.has(m.turn_order))return;done.add(m.turn_order);
   clearTimeout(ptimer);lastPart='';
-  if(interimEl){interimEl.remove();interimEl=null}
+  const first=interimEl;interimEl=null;
   const runs=[],w=(m.words||[]).filter(x=>x.text);
   if(w.length&&w.some(x=>x.speaker)){
     for(const x of w){const sp=spIdx(x.speaker);if(runs.length&&runs[runs.length-1].sp==sp)runs[runs.length-1].t+=" "+x.text;else runs.push({sp,t:x.text})}
   }else runs.push({sp:spIdx(m.speaker_label),t:m.transcript});
-  for(const r of runs)commit(r.sp,r.t);
+  runs.forEach((r,i)=>commit(r.sp,r.t,i==0?first:null));
+  if(first&&!runs.length)first.remove();
   scroll();
 }
 async function connect(){
@@ -173,7 +198,7 @@ $("mic").onclick=async()=>{
   if(on){stopAll();return}
   if(!S.aa){$("gear").click();return}
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){status("Permesso microfono negato");return}
-  nch=0;nmsg=0;on=true;$("mic").classList.add("rec");$("mic").textContent="Stop";spmap={};done=new Set();
+  nch=0;nmsg=0;on=true;$("mic").classList.add("rec");$("mic").textContent="Stop";spmap={};done=new Set();names={};manual={};tlog=[];nlines=0;stick=true;
   try{wl=await navigator.wakeLock.request("screen")}catch(e){}
   ctx=new AudioContext();await ctx.resume();
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WK],{type:"text/javascript"})));
