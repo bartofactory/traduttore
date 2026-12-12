@@ -124,7 +124,7 @@ async function translate(text,d,partial){
         try{const c=JSON.parse(line.slice(5)).choices[0].delta.content;if(c){out+=c;if(stream_){t.textContent=out;scroll()}}}catch(e){}
       }
     }
-    if(!stream_&&out)t.textContent=out;
+    if(!stream_&&out&&!(partial&&d.dataset.fin))t.textContent=out;
     if(!partial)hist.push({n:d.querySelector("small")?d.querySelector("small").textContent:"",o:text});
   }catch(e){if(!partial)t.textContent="(errore traduzione: "+e.message+")"}
   scroll();
@@ -139,7 +139,7 @@ function spIdx(l){if(!l||l=="PENDING")return lastSp;if(!(l in spmap))spmap[l]=Ob
 let nlines=0,namingBusy=false,tlog=[];
 function commit(sp,text,el){
   const d=el||mk(sp,false);d.classList.remove("live");
-  d.dataset.sp=sp;d.style.setProperty("--c",COL[sp%COL.length]);d.querySelector("small").textContent=spName(sp);
+  d.dataset.fin=1;d.dataset.sp=sp;d.style.setProperty("--c",COL[sp%COL.length]);d.querySelector("small").textContent=spName(sp);
   d.querySelector(".o").textContent=text;lastSp=sp;tlog.push((sp+1)+": "+text);
   translate(text,d);
   if(++nlines%2==0)guessNames();
