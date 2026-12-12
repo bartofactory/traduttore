@@ -51,7 +51,7 @@ footer{padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;g
 <div id="set">
   <h3>Impostazioni</h3>
   <p style="color:#9aa3b5;font-size:13px">Le chiavi restano solo su questo telefono (localStorage). Non vanno mai nel repo.</p>
-  <label>Chiave Deepgram (voce + speaker)</label><input id="kdg" type="password" autocomplete="off">
+  <label>Chiave AssemblyAI (voce + speaker)</label><input id="kaa" type="password" autocomplete="off">
   <label>Chiave OpenRouter (traduzione)</label><input id="kor" type="password" autocomplete="off">
   <label>Modello OpenRouter (cambialo quando vuoi)</label>
   <input id="model" list="models">
@@ -77,12 +77,12 @@ const persist=()=>localStorage.setItem("tl2",JSON.stringify(S));
 $("from").innerHTML=LANGS.map(l=>`<option value="${l[0]}">${l[1]}</option>`).join("");
 $("to").innerHTML=LANGS.slice(1).map(l=>`<option value="${l[0]}">${l[1]}</option>`).join("");
 $("from").value=S.from;$("to").value=S.to;
-$("from").onchange=e=>{S.from=e.target.value;persist();if(on)restart()};
+$("from").onchange=e=>{S.from=e.target.value;persist();if(on){stopAll()}};
 $("to").onchange=e=>{S.to=e.target.value;persist()};
-$("swap").onclick=()=>{if(S.from=="multi")return;[S.from,S.to]=[S.to,S.from];$("from").value=S.from;$("to").value=S.to;persist();if(on)restart()};
-$("gear").onclick=()=>{$("kdg").value=S.dg||"";$("kor").value=S.or||"";$("model").value=S.model;$("gloss").value=S.gloss||"";$("set").classList.add("open")};
+$("swap").onclick=()=>{if(S.from=="multi")return;[S.from,S.to]=[S.to,S.from];$("from").value=S.from;$("to").value=S.to;persist();if(on){stopAll()}};
+$("gear").onclick=()=>{$("kaa").value=S.aa||"";$("kor").value=S.or||"";$("model").value=S.model;$("gloss").value=S.gloss||"";$("set").classList.add("open")};
 $("close").onclick=()=>$("set").classList.remove("open");
-$("save").onclick=()=>{S.dg=$("kdg").value.trim();S.or=$("kor").value.trim();S.model=$("model").value.trim()||"deepseek/deepseek-chat";S.gloss=$("gloss").value;persist();$("set").classList.remove("open")};
+$("save").onclick=()=>{S.aa=$("kaa").value.trim();S.or=$("kor").value.trim();S.model=$("model").value.trim()||"deepseek/deepseek-chat";S.gloss=$("gloss").value;persist();$("set").classList.remove("open")};
 const langName=c=>LANGS.find(l=>l[0]==c)[2];
 const status=t=>$("st").textContent=t;
 function scroll(){$("log").scrollTop=$("log").scrollHeight}
@@ -110,68 +110,62 @@ async function translate(text,d){
   }catch(e){t.textContent="(errore traduzione: "+e.message+")"}
   scroll();
 }
-// --- audio + Deepgram ---
-let on=false,ws=null,mr=null,stream=null,ka=null,wl=null;
-let pend=null,liveEl=null,lastSp=0;
-function flush(){
-  if(!pend)return;
-  const p=pend;pend=null;
-  const d=p.el;d.classList.remove("live");d.querySelector(".o").textContent=p.text;
-  if(liveEl===d)liveEl=null;
-  translate(p.text,d);
+// --- audio + AssemblyAI (streaming, speaker labels) ---
+let on=false,ws=null,ctx=null,node=null,src=null,stream=null,wl=null,interimEl=null,done=new Set(),spmap={},lastSp=0;
+const WK=`class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.r=sampleRate/16000;this.acc=0}
+process(i){const x=i[0][0];if(!x)return true;for(let k=0;k<x.length;k++){this.acc+=1;if(this.acc>=this.r){this.acc-=this.r;this.b.push(Math.max(-1,Math.min(1,x[k])))}}
+if(this.b.length>=1600){const o=new Int16Array(this.b.length);for(let k=0;k<o.length;k++)o[k]=this.b[k]*32767;this.port.postMessage(o.buffer,[o.buffer]);this.b=[]}return true}}
+registerProcessor("p",P)`;
+function spIdx(l){if(!l||l=="PENDING")return lastSp;if(!(l in spmap))spmap[l]=Object.keys(spmap).length;return spmap[l]}
+function commit(sp,text){
+  const d=mk(sp,false);d.querySelector(".o").textContent=text;lastSp=sp;translate(text,d);
 }
-function addWords(words,text){
-  // raggruppa per speaker
-  const runs=[];
-  if(words&&words.length&&words[0].speaker!==undefined){
-    for(const w of words){const sp=w.speaker||0,wt=w.punctuated_word||w.word;
-      if(runs.length&&runs[runs.length-1].sp==sp)runs[runs.length-1].t+=" "+wt;else runs.push({sp,t:wt})}
-  }else runs.push({sp:lastSp,t:text});
-  for(const r of runs){
-    if(pend&&pend.sp!=r.sp)flush();
-    if(!pend){pend={sp:r.sp,text:"",el:mk(r.sp,true)};liveEl=pend.el}
-    pend.text+=(pend.text?" ":"")+r.t;lastSp=r.sp;
-    pend.el.querySelector(".o").textContent=pend.text;
+function onTurn(m){
+  if(!m.transcript)return;
+  if(!m.end_of_turn){
+    if(!interimEl){interimEl=document.createElement("div");interimEl.className="m live";interimEl.style.setProperty("--c","#6b7280");interimEl.innerHTML='<div class="o"></div>';$("log").append(interimEl)}
+    interimEl.querySelector(".o").textContent=m.transcript;scroll();return;
   }
+  if(done.has(m.turn_order))return;done.add(m.turn_order);
+  if(interimEl){interimEl.remove();interimEl=null}
+  const runs=[],w=(m.words||[]).filter(x=>x.text);
+  if(w.length&&w.some(x=>x.speaker)){
+    for(const x of w){const sp=spIdx(x.speaker);if(runs.length&&runs[runs.length-1].sp==sp)runs[runs.length-1].t+=" "+x.text;else runs.push({sp,t:x.text})}
+  }else runs.push({sp:spIdx(m.speaker_label),t:m.transcript});
+  for(const r of runs)commit(r.sp,r.t);
+  scroll();
 }
-function connect(){
-  const q=new URLSearchParams({model:"nova-3",language:S.from=="multi"?"multi":S.from,diarize:"true",punctuate:"true",smart_format:"true",interim_results:"true",endpointing:"500",utterance_end_ms:"1500"});
-  ws=new WebSocket("wss://api.deepgram.com/v1/listen?"+q,["token",S.dg]);
-  ws.onopen=()=>{
-    status("In ascolto…");
-    const mt=["audio/webm;codecs=opus","audio/mp4","audio/webm"].find(t=>MediaRecorder.isTypeSupported(t));
-    mr=new MediaRecorder(stream,mt?{mimeType:mt}:{});
-    mr.ondataavailable=e=>{if(e.data.size&&ws&&ws.readyState==1)ws.send(e.data)};
-    mr.start(250);
-    ka=setInterval(()=>{ws.readyState==1&&ws.send(JSON.stringify({type:"KeepAlive"}))},8000);
-  };
-  ws.onmessage=e=>{
-    const m=JSON.parse(e.data);
-    if(m.type=="Results"){
-      const a=m.channel.alternatives[0];if(!a||!a.transcript)return;
-      if(m.is_final){
-        // sostituisci l'eventuale interim con il definitivo
-        if(interimEl){interimEl.remove();interimEl=null}
-        addWords(a.words,a.transcript);
-        if(m.speech_final)flush();
-      }else{
-        if(!interimEl){interimEl=document.createElement("div");interimEl.className="m live";interimEl.style.setProperty("--c","#6b7280");interimEl.innerHTML='<div class="o"></div>';$("log").append(interimEl)}
-        interimEl.querySelector(".o").textContent=a.transcript;
-      }
-      scroll();
-    }else if(m.type=="UtteranceEnd")flush();
-  };
-  ws.onerror=()=>status("Errore di connessione a Deepgram (chiave?)");
-  ws.onclose=e=>{clearInterval(ka);mr&&mr.state!="inactive"&&mr.stop();if(on){status("Connessione chiusa ("+e.code+"), riconnetto…");setTimeout(()=>on&&connect(),1500)}};
+async function connect(){
+  status("Connessione…");
+  try{
+    const r=await fetch("https://token.assemblyai.com/v1/token",{method:"POST",headers:{"Authorization":S.aa,"Content-Type":"application/json"},body:JSON.stringify({product:"streaming",expires_in_seconds:600})});
+    const j=await r.json();if(!j.token)throw new Error(JSON.stringify(j).slice(0,120));
+    const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le"});
+    ws=new WebSocket("wss://streaming.assemblyai.com/v3/ws?"+q);
+  }catch(e){status("Errore token AssemblyAI: "+e.message);return}
+  ws.onopen=()=>status("In ascolto…");
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type=="Turn")onTurn(m);else if(m.error)status("AssemblyAI: "+m.error)};
+  ws.onerror=()=>status("Errore di connessione ad AssemblyAI");
+  ws.onclose=e=>{if(on){status("Connessione chiusa ("+e.code+"), riconnetto…");setTimeout(()=>on&&connect(),1500)}};
 }
-let interimEl=null;
-function restart(){if(!on)return;ws&&(ws.onclose=null,ws.close());clearInterval(ka);mr&&mr.state!="inactive"&&mr.stop();flush();connect()}
+function stopAll(){
+  on=false;$("mic").classList.remove("rec");$("mic").textContent="Attiva microfono";
+  if(ws){ws.onclose=null;try{ws.send(JSON.stringify({type:"Terminate"}))}catch(e){}ws.close();ws=null}
+  node&&node.disconnect();src&&src.disconnect();ctx&&ctx.close();node=src=ctx=null;
+  stream&&stream.getTracks().forEach(t=>t.stop());stream=null;
+  interimEl&&interimEl.remove();interimEl=null;wl&&wl.release();status("");
+}
 $("mic").onclick=async()=>{
-  if(on){on=false;$("mic").classList.remove("rec");$("mic").textContent="Attiva microfono";ws&&(ws.onclose=null,ws.close());clearInterval(ka);mr&&mr.state!="inactive"&&mr.stop();stream&&stream.getTracks().forEach(t=>t.stop());flush();interimEl&&interimEl.remove();interimEl=null;wl&&wl.release();status("");return}
-  if(!S.dg){$("gear").click();return}
+  if(on){stopAll();return}
+  if(!S.aa){$("gear").click();return}
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){status("Permesso microfono negato");return}
-  on=true;$("mic").classList.add("rec");$("mic").textContent="Stop";
+  on=true;$("mic").classList.add("rec");$("mic").textContent="Stop";spmap={};done=new Set();
   try{wl=await navigator.wakeLock.request("screen")}catch(e){}
+  ctx=new AudioContext();await ctx.resume();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WK],{type:"text/javascript"})));
+  src=ctx.createMediaStreamSource(stream);node=new AudioWorkletNode(ctx,"p");
+  node.port.onmessage=e=>{if(ws&&ws.readyState==1)ws.send(e.data)};
+  src.connect(node);
   connect();
 };
 $("cl").onclick=()=>{$("log").innerHTML="";hist=[]};
