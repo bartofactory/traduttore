@@ -104,7 +104,7 @@ function mk(sp,live){
   $("log").append(d);return d;
 }
 let hist=[];
-async function translate(text,d,partial){
+async function translate(text,d,partial,retry){
   const t=d.querySelector(".t");
   if(!S.or){t.textContent="(manca la chiave OpenRouter: ⚙︎)";return}
   const hadText=!!t.textContent,stream_=!partial&&!hadText;if(stream_)t.textContent="…";
@@ -113,7 +113,7 @@ async function translate(text,d,partial){
   const sys=`You are a live interpreter. Translate the user's utterance into ${tgt}. Be faithful and precise: keep meaning, tone, numbers, names and register. The speech comes from automatic transcription and may have small errors: fix obvious ones using context. The utterance may be unfinished: translate what is there. If it is already in ${tgt}, return it unchanged. Output ONLY the translation, no notes.`+(S.gloss?`\nContext and glossary:\n${S.gloss}`:"")+(ctx?`\nPrevious lines (context only, do not translate):\n${ctx}`:"");
   try{
     const r=await fetch("https://openrouter.ai/api/v1/chat/completions",{method:"POST",headers:{"Authorization":"Bearer "+S.or,"Content-Type":"application/json"},body:JSON.stringify({model:S.model,temperature:0,stream:true,max_tokens:400,reasoning:{enabled:false},messages:[{role:"system",content:sys},{role:"user",content:text}]})});
-    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error&&j.error.message||r.status)}
+    if(!r.ok){if(!retry&&!partial&&(r.status==429||r.status>=500)){await new Promise(z=>setTimeout(z,800));return translate(text,d,partial,1)}const j=await r.json().catch(()=>({}));throw new Error(j.error&&j.error.message||r.status)}
     const rd=r.body.getReader(),dec=new TextDecoder();let buf="",out="";
     for(;;){
       const {done:dn,value}=await rd.read();if(dn)break;
@@ -121,9 +121,10 @@ async function translate(text,d,partial){
       let i;while((i=buf.indexOf("\n"))>=0){
         const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
         if(!line.startsWith("data:")||line.includes("[DONE]"))continue;
-        try{const c=JSON.parse(line.slice(5)).choices[0].delta.content;if(c){out+=c;if(stream_){t.textContent=out;scroll()}}}catch(e){}
+        let j;try{j=JSON.parse(line.slice(5))}catch(e){continue}if(j.error)throw new Error(j.error.message||"errore del modello");const c=j.choices&&j.choices[0]&&j.choices[0].delta&&j.choices[0].delta.content;if(c){out+=c;if(stream_){t.textContent=out;scroll()}}
       }
     }
+    if(!out&&!partial){if(!retry)return translate(text,d,partial,1);throw new Error("risposta vuota dal modello")}
     if(!stream_&&out&&!(partial&&d.dataset.fin))t.textContent=out;
     if(!partial)hist.push({n:d.querySelector("small")?d.querySelector("small").textContent:"",o:text});
   }catch(e){if(!partial)t.textContent="(errore traduzione: "+e.message+")"}
@@ -177,6 +178,7 @@ function onTurn(m){
 }
 async function connect(){
   status("Connessione…");
+  done=new Set();
   try{
     const r=await fetch("https://token.assemblyai.com/v1/token?product=streaming&expires_in_seconds=600",{headers:{"Authorization":S.aa}});
     const j=await r.json();if(!j.token)throw new Error(JSON.stringify(j).slice(0,120));
