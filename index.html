@@ -130,7 +130,7 @@ async function translate(text,d,partial){
   scroll();
 }
 // --- audio + AssemblyAI (streaming, speaker labels) ---
-let ptimer=null,lastPart='',pbusy=false,nch=0,nmsg=0,on=false,ws=null,ctx=null,node=null,src=null,stream=null,wl=null,interimEl=null,done=new Set(),spmap={},lastSp=0;
+let turnT0=0,latest='',latestEl=null,ptimer=null,lastPart='',pbusy=false,nch=0,nmsg=0,on=false,ws=null,ctx=null,node=null,src=null,stream=null,wl=null,interimEl=null,done=new Set(),spmap={},lastSp=0;
 const WK=`class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.r=sampleRate/16000;this.acc=0}
 process(i){const x=i[0][0];if(!x)return true;for(let k=0;k<x.length;k++){this.acc+=1;if(this.acc>=this.r){this.acc-=this.r;this.b.push(Math.max(-1,Math.min(1,x[k])))}}
 if(this.b.length>=1600){const o=new Int16Array(this.b.length);for(let k=0;k<o.length;k++)o[k]=this.b[k]*32767;this.port.postMessage(o.buffer,[o.buffer]);this.b=[]}return true}}
@@ -159,12 +159,13 @@ function onTurn(m){
   if(!m.end_of_turn){
     if(!interimEl)interimEl=mk(lastSp,true);
     interimEl.querySelector(".o").textContent=m.transcript;scroll();
-    clearTimeout(ptimer);const txt=m.transcript,el=interimEl;
-    ptimer=setTimeout(()=>{if(el===interimEl&&txt!==lastPart&&!pbusy){lastPart=txt;pbusy=true;translate(txt,el,true).finally(()=>pbusy=false)}},350);
+    if(!turnT0)turnT0=Date.now();if((Date.now()-turnT0>9000||m.transcript.length>220)&&ws&&ws.readyState==1){turnT0=0;ws.send(JSON.stringify({type:"ForceEndpoint"}))}
+    latest=m.transcript;latestEl=interimEl;
+    if(!ptimer)ptimer=setTimeout(function fire(){ptimer=null;const txt=latest,el=latestEl;if(el&&el===interimEl&&txt!==lastPart&&!pbusy){lastPart=txt;pbusy=true;translate(txt,el,true).finally(()=>{pbusy=false;if(on&&interimEl===el&&latest!==lastPart&&!ptimer)ptimer=setTimeout(fire,150)})}},300);
     return;
   }
-  if(done.has(m.turn_order))return;done.add(m.turn_order);
-  clearTimeout(ptimer);lastPart='';
+  turnT0=0;if(done.has(m.turn_order))return;done.add(m.turn_order);
+  clearTimeout(ptimer);ptimer=null;lastPart='';
   const first=interimEl;interimEl=null;
   const runs=[],w=(m.words||[]).filter(x=>x.text);
   if(w.length&&w.some(x=>x.speaker)){
@@ -179,7 +180,7 @@ async function connect(){
   try{
     const r=await fetch("https://token.assemblyai.com/v1/token?product=streaming&expires_in_seconds=600",{headers:{"Authorization":S.aa}});
     const j=await r.json();if(!j.token)throw new Error(JSON.stringify(j).slice(0,120));
-    const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le",min_end_of_turn_silence_when_confident:"300"});
+    const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le",min_turn_silence:"250",max_turn_silence:"900",voice_focus:"true",voice_focus_threshold:"0.5"});
     ws=new WebSocket("wss://streaming.assemblyai.com/v3/ws?"+q);
   }catch(e){status("Errore token AssemblyAI: "+e.message);return}
   ws.onopen=()=>status("In ascolto…");
@@ -197,7 +198,7 @@ function stopAll(){
 $("mic").onclick=async()=>{
   if(on){stopAll();return}
   if(!S.aa){$("gear").click();return}
-  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){status("Permesso microfono negato");return}
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:true}})}catch(e){status("Permesso microfono negato");return}
   nch=0;nmsg=0;on=true;$("mic").classList.add("rec");$("mic").textContent="Stop";spmap={};done=new Set();names={};manual={};tlog=[];nlines=0;stick=true;
   try{wl=await navigator.wakeLock.request("screen")}catch(e){}
   ctx=new AudioContext();await ctx.resume();
