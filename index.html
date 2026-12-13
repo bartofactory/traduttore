@@ -182,13 +182,14 @@ async function connect(){
   try{
     const r=await fetch("https://token.assemblyai.com/v1/token?product=streaming&expires_in_seconds=600",{headers:{"Authorization":S.aa}});
     const j=await r.json();if(!j.token)throw new Error(JSON.stringify(j).slice(0,120));
-    const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le",min_turn_silence:"250",max_turn_silence:"900",voice_focus:"true",voice_focus_threshold:"0.5"});
+    const q=new URLSearchParams({token:j.token,speech_model:"assemblyai-stt-3-7-realtime",speaker_labels:"true",sample_rate:"16000",encoding:"pcm_s16le",min_turn_silence:"320",max_turn_silence:"900"});
     ws=new WebSocket("wss://streaming.assemblyai.com/v3/ws?"+q);
   }catch(e){status("Errore token AssemblyAI: "+e.message);return}
   ws.onopen=()=>status("In ascolto…");
-  ws.onmessage=e=>{const m=JSON.parse(e.data);nmsg++;if(m.type!="Turn"&&m.type!="Begin")console.log(m);if(m.type=="Turn")onTurn(m);else if(m.error)status("AssemblyAI: "+m.error)};
+  let lastErr="";
+  ws.onmessage=e=>{const m=JSON.parse(e.data);nmsg++;if(m.type!="Turn"&&m.type!="Begin")console.log(m);if(m.type=="Turn")onTurn(m);else if(m.error||m.type=="Error"){lastErr=String(m.error||m.message||"").slice(0,140);status("AssemblyAI: "+lastErr)}};
   ws.onerror=()=>status("Errore di connessione ad AssemblyAI");
-  ws.onclose=e=>{if(on){status("Connessione chiusa ("+e.code+"), riconnetto…");setTimeout(()=>on&&connect(),1500)}};
+  ws.onclose=e=>{if(on){status("Connessione chiusa ("+e.code+(lastErr?": "+lastErr:e.reason?": "+e.reason:"")+"), riconnetto…");setTimeout(()=>on&&connect(),1500)}};
 }
 function stopAll(){
   on=false;$("mic").classList.remove("rec");$("mic").textContent="Attiva microfono";
